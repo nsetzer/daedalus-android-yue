@@ -123,6 +123,7 @@ public class AudioManager {
         m_service.setSessionToken(m_session.getSessionToken());
 
         m_mediaPlayer = new ExoPlayer.Builder(m_service)
+                .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build();
 
         AudioAttributes attrs = new AudioAttributes.Builder()
@@ -865,6 +866,10 @@ public class AudioManager {
         @Override
         public void onPlaybackStateChanged(int playbackState) {
             Log.warn("player state changed. state: " + playbackState + " " + stateName(playbackState));
+
+            if (playbackState == Player.STATE_IDLE && m_manager != null && m_manager.m_currentUrl != null) {
+                Log.info("ExoPlayer entered IDLE with media loaded - possible resource cleanup");
+            }
 
             switch (playbackState) {
 

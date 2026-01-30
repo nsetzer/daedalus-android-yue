@@ -6602,10 +6602,22 @@ pages=(function(api,audio,components,daedalus,resources,router,store){
             if(this.attrs.active!=active){
               this.attrs.active=active;
               if(active===true){
+                this.attrs.parent.attrs.activeIndexes.forEach(idx=>{
+                    if(idx!==this.attrs.index&&idx<this.attrs.parent.children.length){
+                    
+                      const child=this.attrs.parent.children[idx];
+                      child.removeClassName(style.songItemActive);
+                      child.attrs.active=false;
+                      ;
+                    }
+                  });
+                this.attrs.parent.attrs.activeIndexes.clear();
                 this.addClassName(style.songItemActive);
+                this.attrs.parent.attrs.activeIndexes.add(this.attrs.index);
                 return">T";
               }else{
                 this.removeClassName(style.songItemActive);
+                this.attrs.parent.attrs.activeIndexes.delete(this.attrs.index);
                 return">F";
               }
             }
@@ -6829,6 +6841,7 @@ pages=(function(api,audio,components,daedalus,resources,router,store){
             this.attrs.swipeArgs={'started':false,'valid':false};
             this.attrs.swipeScrollTimer=null;
             this.attrs.swipe_offset=0;
+            this.attrs.activeIndexes=new Set();
           }
           updateModel(indexStart,indexEnd){
             super.updateModel(indexStart,indexEnd);
