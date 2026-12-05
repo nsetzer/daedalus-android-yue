@@ -58,6 +58,10 @@ public class WebActivity extends Activity {
 
     boolean m_isPaused = false;
 
+    // set when the activity resumed before the service connection was established,
+    // the status update is then sent from onServiceConnected instead
+    private boolean m_pendingStatusSync = false;
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -97,6 +101,9 @@ public class WebActivity extends Activity {
 
         //view.getSettings().setAllowUniversalAccessFromFileURLs(true);
 
+        // a fresh webview always has to load the document again
+        AndroidClient.ready = false;
+
         if (this.profile.equals("dev")) {
             // 192.168.1.149
             view.loadUrl("http://10.0.2.2:4100");
@@ -111,13 +118,12 @@ public class WebActivity extends Activity {
             @Override
             public void run() {
 
-                if (m_serviceBound && m_audioService != null) {
+                AudioService service = getBoundService();
 
-                    if (m_audioService.mediaIsPlaying()) {
-                        String update = m_audioService.getFormattedTimeUpdate();
+                if (service != null && service.mediaIsPlaying()) {
+                    String update = service.getFormattedTimeUpdate();
 
-                        WebActivity.this.invokeJavascriptCallback("ontimeupdate", update);
-                    }
+                    WebActivity.this.invokeJavascriptCallback("ontimeupdate", update);
                 }
 
                 // cancel the timer when the app has been destroyed or paused
@@ -129,7 +135,7 @@ public class WebActivity extends Activity {
             }
         };
 
-        runOnUiThread(m_updateTimeout);
+        // the timer is started by onResume and stopped by onPause
         //m_timeHandler.postDelayed(m_updateTimeout, 1000);
 
         Log.info("successfully launch on create");
@@ -189,6 +195,8 @@ public class WebActivity extends Activity {
         super.onResume();
 
         m_isPaused = false;
+        // drop any pending tick first, otherwise every resume adds another timer chain
+        m_timeHandler.removeCallbacks(m_updateTimeout);
         m_timeHandler.postDelayed(m_updateTimeout, 1000);
     }
 
@@ -200,14 +208,33 @@ public class WebActivity extends Activity {
 
         invokeJavascriptCallback(AudioEvents.ONRESUME, "{}");
 
-        if (m_serviceBound && m_audioService != null) {
+        // bindService() is asynchronous: onServiceConnected() is always delivered after
+        // onPostResume(). when the service is not connected (yet) the status update is
+        // deferred instead of reaching into a service reference that may be stale.
+        m_pendingStatusSync = !syncServiceStatus();
+    }
 
-            // always even if not playing
-            String update = m_audioService.getFormattedTimeUpdate();
-            WebActivity.this.invokeJavascriptCallback("ontimeupdate", update);
+    /**
+     * Push the current playback state into the webview.
+     *
+     * @return true when a live service was connected and the state could be read
+     */
+    private boolean syncServiceStatus() {
 
-            m_audioService.m_manager.sendStatus();
+        AudioService service = getBoundService();
+
+        if (service == null) {
+            Log.info("skipping status sync: no live service connection");
+            return false;
         }
+
+        // always even if not playing
+        String update = service.getFormattedTimeUpdate();
+        invokeJavascriptCallback("ontimeupdate", update);
+
+        service.m_manager.sendStatus();
+
+        return true;
     }
 
     @Override
@@ -222,6 +249,11 @@ public class WebActivity extends Activity {
         }
         if (m_serviceBound) {
             unbindService(m_serviceConnection);
+            // onServiceDisconnected() is not called for an ordinary unbind, and the
+            // service can be destroyed while the activity is stopped. drop the
+            // reference so a dead service is never used on the way back up.
+            m_serviceBound = false;
+            m_audioService = null;
         }
     }
 
@@ -234,7 +266,34 @@ public class WebActivity extends Activity {
             m_screen_receiver = null;
         }
 
+        if (m_timeHandler != null) {
+            m_timeHandler.removeCallbacks(m_updateTimeout);
+        }
+
         m_timeHandler = null;
+    }
+
+    /**
+     * The webview render process can be killed by the system while the app sits in the
+     * background. The WebView instance is unusable afterwards and the framework kills
+     * the whole app the next time it is touched, which looks like a crash on returning
+     * to the foreground. Throw the dead view away and rebuild the activity instead.
+     */
+    public void handleRenderProcessGone(WebView dead) {
+        Log.error("webview render process gone, rebuilding the activity");
+
+        AndroidClient.ready = false;
+
+        if (dead != null) {
+            if (dead.getParent() instanceof ViewGroup) {
+                ((ViewGroup) dead.getParent()).removeView(dead);
+            }
+            dead.destroy();
+        }
+
+        if (!isFinishing() && !isDestroyed()) {
+            recreate();
+        }
     }
 
     public void handleOnBackPressed() {
@@ -246,6 +305,12 @@ public class WebActivity extends Activity {
          */
 
         WebView view = findViewById(R.id.DaedalusView);
+
+        if (view == null) {
+            // the view is gone while the activity is being rebuilt
+            return;
+        }
+
         final String script = "(function() {\n" +
             "const result = window.history.back();\n" + // non-standard function
             "return result;\n" +
@@ -330,8 +395,9 @@ public class WebActivity extends Activity {
 
     }
 
-    private AudioService m_audioService;
-    private boolean m_serviceBound = false;
+    // read from the javascript bridge thread as well as the main thread
+    private volatile AudioService m_audioService;
+    private volatile boolean m_serviceBound = false;
 
     private ServiceConnection m_serviceConnection = new ServiceConnection() {
         @Override
@@ -347,16 +413,41 @@ public class WebActivity extends Activity {
             m_serviceBound = true;
             android.util.Log.e("daedalus-js", "binding to service");
 
+            if (m_pendingStatusSync) {
+                m_pendingStatusSync = false;
+                syncServiceStatus();
+            }
         }
     };
 
+    /**
+     * @return the connected service, or null when there is none to talk to. Callers must
+     *         handle null: the binding is asynchronous, and a service that was destroyed
+     *         while the activity was stopped reports itself as no longer alive.
+     */
     public AudioService getBoundService() {
-        return m_audioService;
+
+        AudioService service = m_audioService;
+
+        if (service != null && !service.isAlive()) {
+            Log.warn("bound service was destroyed, dropping the stale reference");
+            m_audioService = null;
+            m_serviceBound = false;
+            return null;
+        }
+
+        return service;
     }
 
     public void invokeJavascriptCallback(String name, String payload) {
 
         AudioWebView view = findViewById(R.id.DaedalusView);
+
+        if (view == null) {
+            Log.error("daedalus-js", "attempt to invoke js without a webview. signal: " + name);
+            return;
+        }
+
         if (!AndroidClient.ready) {
             Log.error("daedalus-js", "attempt to invoke js before document is ready. signal: " + name + ":" + payload + " (AndroidClient.documentLoaded not called)");
             return;

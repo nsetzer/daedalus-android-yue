@@ -88,6 +88,14 @@ public class AudioManager {
     AudioQueue m_queue;
 
     private boolean m_isPlaying = false;
+
+    // set when playback was paused because another app took audio focus temporarily.
+    // playback is only resumed automatically on AUDIOFOCUS_GAIN when this is set,
+    // otherwise an unrelated focus change can start playing music out of the blue.
+    private boolean m_pausedByTransientFocusLoss = false;
+
+    private boolean m_released = false;
+
     PlayerEventListener m_mediaListener;
 
     public AudioManager(AudioService service) {
@@ -165,6 +173,19 @@ public class AudioManager {
 
     public String formatTimeUpdate() {
         JSONObject update = new JSONObject();
+
+        if (m_mediaPlayer == null) {
+            // the player has been released, report a neutral position
+            try {
+                update.put("duration", 0);
+                update.put("position", 0);
+                update.put("currentIndex", m_queue.getCurrentIndex());
+            } catch (JSONException e) {
+                android.util.Log.e("daedalus-js", "failed to format json");
+            }
+            return update.toString();
+        }
+
         // position is the time in milliseconds
         long duration = m_mediaPlayer.getDuration();
         // duration is -1 during streaming
@@ -181,6 +202,14 @@ public class AudioManager {
         return update.toString();
     }
 
+    /**
+     * @return false once release() has been called, after which the player and the
+     *         owning service can no longer be used.
+     */
+    public boolean isAlive() {
+        return !m_released && m_mediaPlayer != null;
+    }
+
     public MediaSessionCompat getSession() {
         return m_session;
     }
@@ -188,6 +217,9 @@ public class AudioManager {
     //public MediaPlayer getPlayer() { return m_mediaPlayer; }
 
     public long getCurrentPosition() {
+        if (m_mediaPlayer == null) {
+            return 0;
+        }
         return m_mediaPlayer.getCurrentPosition();
     }
 
@@ -243,6 +275,11 @@ public class AudioManager {
             return;
         }
 
+        if (m_mediaPlayer == null) {
+            Log.warn("mediaplayer load: player has been released");
+            return;
+        }
+
         if (m_mediaPlayer.isPlaying()) {
             m_mediaPlayer.stop();
         }
@@ -273,6 +310,11 @@ public class AudioManager {
 
         if (url == null) {
             android.util.Log.e("daedalus-js", "null url given");
+            return;
+        }
+
+        if (m_mediaPlayer == null) {
+            Log.warn("mediaplayer load: player has been released");
             return;
         }
 
@@ -356,6 +398,11 @@ public class AudioManager {
 
     public void play() {
 
+        if (m_mediaPlayer == null) {
+            Log.warn("mediaplayer play: player has been released");
+            return;
+        }
+
         /*
             playback can fail with an error (-32, 0) if the media has been paused
             for a long time. Android may clean up resources during extended pause periods.
@@ -382,18 +429,24 @@ public class AudioManager {
             // Player was released during pause, reload the media
             Log.warn("Player in IDLE state, reloading media from: " + m_currentUrl);
             int currentIndex = m_queue.getCurrentIndex();
-            long resumeTime = m_pausedTimeMs >= 0 ? m_pausedTimeMs : 0;
+            long resumeTime = m_pausedTimeMs >= 0 ? m_pausedTimeMs : m_mediaPlayer.getCurrentPosition();
+            m_pausedByTransientFocusLoss = false;
             loadUrl(m_queue.getUrl(currentIndex), true, resumeTime);
             return; // loadUrl will handle autoplay
         }
 
         Log.info("mediaplayer play");
 
-        // Seek to saved position before playing if we have one
+        // Seek to saved position before playing if we have one.
+        // the saved position is only meaningful until playback resumes: clear it so a
+        // later play() can not rewind to a position from a much earlier pause.
         if (m_pausedTimeMs >= 0) {
-            m_mediaPlayer.seekTo((int)m_pausedTimeMs);
+            m_mediaPlayer.seekTo(m_pausedTimeMs);
             Log.info("seeked to paused position: " + m_pausedTimeMs);
+            m_pausedTimeMs = -1;
         }
+
+        m_pausedByTransientFocusLoss = false;
 
         m_mediaPlayer.play();
         Log.info("called m_mediaPlayer.play(), isPlaying: " + m_mediaPlayer.isPlaying());
@@ -408,17 +461,42 @@ public class AudioManager {
     }
 
     public void sendStatus() {
-        String event = (m_mediaPlayer.isPlaying()?AudioEvents.ONPLAY:AudioEvents.ONERROR);
+        boolean playing = m_mediaPlayer != null && m_mediaPlayer.isPlaying();
+        String event = (playing?AudioEvents.ONPLAY:AudioEvents.ONERROR);
         m_service.sendEvent(event, "{}");
     }
 
+    /**
+     * Pause playback on request: from the user, from a bluetooth device or because the
+     * audio output went away. Audio focus is released and playback will not resume by
+     * itself.
+     */
     public void pause() {
-        Log.info("mediaplayer pause");
+        m_pausedByTransientFocusLoss = false;
+        pauseInternal(true);
+    }
+
+    /**
+     * @param abandonFocus release audio focus. Must be false when pausing because of a
+     *                     transient focus loss, otherwise the system never hands focus
+     *                     back and playback can not be resumed afterwards.
+     */
+    private void pauseInternal(boolean abandonFocus) {
+        Log.info("mediaplayer pause (abandon focus: " + abandonFocus + ")");
         //android.util.Log.d("myapp", android.util.Log.getStackTraceString(new Exception()));
+
+        if (m_mediaPlayer == null) {
+            Log.warn("mediaplayer pause: player has been released");
+            return;
+        }
+
         m_mediaPlayer.pause();
 
-        // Abandon audio focus when pausing
-        abandonAudioFocus();
+        if (abandonFocus) {
+            abandonAudioFocus();
+        }
+
+        m_pausedTimeMs = getCurrentPosition();
 
         m_service.updateNotification();
 
@@ -426,30 +504,57 @@ public class AudioManager {
         String event = (m_mediaPlayer.isPlaying()?AudioEvents.ONERROR:AudioEvents.ONPAUSE);
         m_service.sendEvent(event, "{}");
 
-        m_pausedTimeMs = getCurrentPosition();
-
         saveMediaPlayerState();
     }
 
     public void stop() {
+        m_pausedByTransientFocusLoss = false;
+
+        if (m_mediaPlayer == null) {
+            Log.warn("mediaplayer stop: player has been released");
+            return;
+        }
+
         m_mediaPlayer.stop();
+
+        abandonAudioFocus();
     }
 
     public void release() {
 
+        m_released = true;
+
         try {
             Log.info("service release");
-            if (m_mediaPlayer.isPlaying()) {
-                m_mediaPlayer.stop();
-            }
-
-            m_mediaPlayer.removeListener(m_mediaListener);
-            m_mediaPlayer.release();
 
             m_exoHandler.removeCallbacks(updateProgressAction);
 
-            m_mediaPlayer = null;
-        }catch (RuntimeException e) {
+            if (m_mediaPlayer != null) {
+                if (m_mediaPlayer.isPlaying()) {
+                    m_mediaPlayer.stop();
+                }
+
+                m_mediaPlayer.removeListener(m_mediaListener);
+                m_mediaPlayer.release();
+
+                m_mediaPlayer = null;
+            }
+
+            abandonAudioFocus();
+
+            // the media session outlives the service unless it is released here: a live
+            // session keeps routing media buttons (a car sending play on reconnect) into
+            // this manager, whose player is now gone.
+            m_session.setCallback(null);
+            m_session.setActive(false);
+            m_session.release();
+
+            try {
+                m_service.getApplicationContext().unregisterReceiver(m_receiver);
+            } catch (IllegalArgumentException e) {
+                Log.warn("media button receiver was not registered");
+            }
+        } catch (RuntimeException e) {
             Log.error("failed to release", e.getMessage());
         }
     }
@@ -501,6 +606,12 @@ public class AudioManager {
         if (!m_isPlaying) {
             m_pausedTimeMs = pos;
         }
+
+        if (m_mediaPlayer == null) {
+            Log.warn("mediaplayer seek: player has been released");
+            return;
+        }
+
         m_mediaPlayer.seekTo(pos);
         m_service.updateNotification();
     }
@@ -777,27 +888,35 @@ public class AudioManager {
         switch (focusChange) {
             case android.media.AudioManager.AUDIOFOCUS_GAIN:
                 // Regained focus, restore volume if ducked
-                Log.info("Audio focus GAIN");
+                Log.info("Audio focus GAIN, paused by transient loss: " + m_pausedByTransientFocusLoss);
                 m_mediaPlayer.setVolume(1.0f);
-                // Resume playback if we were paused due to focus loss
-                if (!m_isPlaying && m_pausedTimeMs >= 0 && m_currentUrl != null) {
-                    play();
+                // Only resume when *we* paused for a transient focus loss. Resuming on
+                // any focus gain makes playback start on its own long after the user
+                // stopped it, for instance when an unrelated app gives focus back.
+                if (m_pausedByTransientFocusLoss) {
+                    m_pausedByTransientFocusLoss = false;
+                    if (!m_isPlaying && m_currentUrl != null) {
+                        play();
+                    }
                 }
                 break;
 
             case android.media.AudioManager.AUDIOFOCUS_LOSS:
                 // Permanent loss of audio focus, pause and save state
                 Log.info("Audio focus LOSS (permanent)");
+                m_pausedByTransientFocusLoss = false;
                 if (m_isPlaying) {
-                    pause();
+                    pauseInternal(true);
                 }
                 break;
 
             case android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-                // Temporary loss (e.g., phone call), pause playback
+                // Temporary loss (e.g. phone call), pause playback. Audio focus is kept
+                // so that the system hands it back when the interruption is over.
                 Log.info("Audio focus LOSS_TRANSIENT");
                 if (m_isPlaying) {
-                    pause();
+                    m_pausedByTransientFocusLoss = true;
+                    pauseInternal(false);
                 }
                 break;
 
@@ -825,11 +944,14 @@ public class AudioManager {
             return;
         }
         int index = m_queue.getCurrentIndex();
-        Log.info("save state: index=" + index + " time_ms=" + m_pausedTimeMs);
+        // m_pausedTimeMs is cleared once playback resumes, fall back to the live
+        // position so state saved while playing still restores where we left off
+        long time = m_pausedTimeMs >= 0 ? m_pausedTimeMs : getCurrentPosition();
+        Log.info("save state: index=" + index + " time_ms=" + time);
         SettingsTable tab = m_service.m_database.m_settingsTable;
         //tab.delete_all_rows();
         tab.setInt("current_index", index);
-        tab.setLong("current_time", m_pausedTimeMs);
+        tab.setLong("current_time", time);
 
 
     }
@@ -853,6 +975,19 @@ public class AudioManager {
                     return "ENDED";
                 default:
                     return "UNKNOWN";
+            }
+        }
+
+        @Override
+        public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                // ExoPlayer pauses itself when the audio output disappears (bluetooth
+                // disconnecting when leaving the car, headphones unplugged). Run the same
+                // bookkeeping as an explicit pause, otherwise audio focus is never
+                // released and the resume position is never saved.
+                Log.info("audio became noisy, pausing playback");
+                m_manager.pause();
             }
         }
 
@@ -1007,8 +1142,18 @@ public class AudioManager {
 
         int playbackState = m_mediaPlayer.getPlaybackState();
 
+        // only keep the ticker alive while playback is actually progressing. the state
+        // pushed above is enough while paused, and a one second timer would otherwise
+        // keep running for as long as the service lives.
+        boolean progressing = m_mediaPlayer.getPlayWhenReady()
+                && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING);
+
+        if (!progressing) {
+            return;
+        }
+
         long delayMS=1000;
-        if (m_mediaPlayer.getPlayWhenReady() && playbackState == Player.STATE_READY) {
+        if (playbackState == Player.STATE_READY) {
             long delta = 1000 - m_mediaPlayer.getCurrentPosition() % 1000;
             if (delta < 200) {
                 delta = 200;
@@ -1016,9 +1161,7 @@ public class AudioManager {
             delayMS = delta;
         }
 
-        if (playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED) {
-            m_exoHandler.postDelayed(updateProgressAction, delayMS);
-        }
+        m_exoHandler.postDelayed(updateProgressAction, delayMS);
 
     }
 }

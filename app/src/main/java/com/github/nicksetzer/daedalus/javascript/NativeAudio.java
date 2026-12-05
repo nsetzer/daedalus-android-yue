@@ -214,8 +214,14 @@ public class NativeAudio {
         // # fetched track records
         // # number synced songs
 
-        String info = m_activity.getBoundService().getSyncInfo();
-        return info;
+        AudioService service = m_activity.getBoundService();
+
+        if (service == null) {
+            Log.error("failed to get sync info -- no bound service");
+            return "{}";
+        }
+
+        return service.getSyncInfo();
 
     }
 

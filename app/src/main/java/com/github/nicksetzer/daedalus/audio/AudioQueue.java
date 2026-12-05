@@ -39,6 +39,9 @@ public class AudioQueue {
     }
 
     public String getData() {
+        if (m_queue == null) {
+            return "[]";
+        }
         return m_queue.toString();
     }
 
@@ -188,7 +191,7 @@ public class AudioQueue {
     }
 
     public boolean next() {
-        if (m_currentIndex < m_queue.length() - 1) {
+        if (m_currentIndex < length() - 1) {
             m_currentIndex += 1;
             return true;
         }

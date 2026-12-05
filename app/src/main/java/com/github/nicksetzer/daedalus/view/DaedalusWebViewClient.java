@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.net.http.SslError;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -35,6 +36,20 @@ public class DaedalusWebViewClient extends WebViewClient {
     public WebResourceResponse shouldInterceptRequest(WebView view,
                                                       WebResourceRequest request) {
         return m_assetLoader.shouldInterceptRequest(request.getUrl());
+    }
+
+    @Override
+    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+
+        android.util.Log.e("daedalus-js", "render process gone. crashed: " + detail.didCrash());
+
+        if (m_activity instanceof WebActivity && !m_activity.isFinishing() && !m_activity.isDestroyed()) {
+            ((WebActivity) m_activity).handleRenderProcessGone(view);
+            // handled: do not let the framework kill the app process
+            return true;
+        }
+
+        return false;
     }
 
     @Override

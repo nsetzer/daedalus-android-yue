@@ -111,6 +111,8 @@ public class AudioService extends MediaBrowserServiceCompat {
         }
     }
 
+    private boolean m_destroyed = false;
+
     private boolean m_fetchRunning = false;
     private boolean m_fetchAlive = false;
     private Lock m_fetchLock;
@@ -553,15 +555,25 @@ public class AudioService extends MediaBrowserServiceCompat {
     @Override
     public void onDestroy() {
 
+        Log.error("destroy service");
+
+        m_destroyed = true;
+
+        if (m_manager != null) {
+            // save the resume position while the database is still open and before the
+            // player is stopped
+            m_manager.saveMediaPlayerState();
+
+            if (m_manager.isPlaying()) {
+                m_manager.stop();
+            }
+
+            m_manager.release();
+        }
+
         if (m_database != null) {
             m_database.close();
         }
-        Log.error("destroy service");
-        if (m_manager != null && m_manager.isPlaying()) {
-            m_manager.stop();
-        }
-
-        m_manager.release();
 
         super.onDestroy();
     }
@@ -609,19 +621,43 @@ public class AudioService extends MediaBrowserServiceCompat {
         }
     }
 
+    /**
+     * A client that bound to this service can still hold a reference to it after the
+     * service was destroyed: onServiceDisconnected() is only called when the connection
+     * dies unexpectedly, not for an ordinary stop. The player and the database are gone
+     * at that point, so every caller that kept a reference has to check this first.
+     *
+     * @return false once the service has been destroyed
+     */
+    public boolean isAlive() {
+        return !m_destroyed && m_manager != null && m_manager.isAlive();
+    }
+
     public boolean mediaIsPlaying() {
+        if (m_manager == null) {
+            return false;
+        }
         return m_manager.isPlaying();
     }
 
     public String mediaQueueData() {
+        if (m_manager == null) {
+            return "[]";
+        }
         return m_manager.getQueueData();
     }
 
     public String getFormattedTimeUpdate() {
+        if (m_manager == null) {
+            return "{}";
+        }
         return m_manager.formatTimeUpdate();
     }
 
     public int getCurrentIndex() {
+        if (m_manager == null) {
+            return 0;
+        }
         return m_manager.m_queue.getCurrentIndex();
     }
 
