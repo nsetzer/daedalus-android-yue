@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.support.v4.media.MediaBrowserCompat;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
@@ -349,6 +350,7 @@ public class AudioManager {
 
         m_service.updateNotification();
 
+        updateProgressBar();
         m_service.sendEvent("onindexchanged", "{\"index\": " + m_queue.getCurrentIndex() + "}");
     }
 
@@ -401,6 +403,7 @@ public class AudioManager {
 
         m_service.updateNotification();
 
+        updateProgressBar();
         sendStatus();
     }
 
@@ -419,6 +422,7 @@ public class AudioManager {
 
         m_service.updateNotification();
 
+        updateProgressBar();
         String event = (m_mediaPlayer.isPlaying()?AudioEvents.ONERROR:AudioEvents.ONPAUSE);
         m_service.sendEvent(event, "{}");
 
@@ -855,6 +859,7 @@ public class AudioManager {
         @Override
         public void onIsPlayingChanged(boolean isPlaying) {
             m_manager.m_isPlaying = isPlaying;
+            m_manager.updateProgressBar();
         }
 
         @Override
@@ -985,11 +990,11 @@ public class AudioManager {
             return;
         }
 
+        long position = m_mediaPlayer.getCurrentPosition();
+        int state = m_isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+        long updateTime = SystemClock.elapsedRealtime();
         m_session.setPlaybackState(new PlaybackStateCompat.Builder()
-                .setState(
-                        m_isPlaying?PlaybackStateCompat.STATE_PLAYING:PlaybackStateCompat.STATE_PAUSED,
-                        m_mediaPlayer.getCurrentPosition(),
-                        1.0F)
+                .setState(state, position, 1.0f, updateTime)
                 .setActions(PlaybackStateCompat.ACTION_PLAY |
                         PlaybackStateCompat.ACTION_PAUSE |
                         PlaybackStateCompat.ACTION_SEEK_TO |

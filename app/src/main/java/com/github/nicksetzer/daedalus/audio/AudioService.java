@@ -35,6 +35,7 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
+import android.os.SystemClock;
 import android.support.v4.media.MediaBrowserCompat;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
@@ -284,11 +285,11 @@ public class AudioService extends MediaBrowserServiceCompat {
 
             if (session != null) {
                 session.setMetadata(m_manager.m_queue.getMetadata(m_manager.m_queue.getCurrentIndex()));
+                long position = m_manager.getCurrentPosition();
+                int state = mediaIsPlaying() ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+                long updateTime = SystemClock.elapsedRealtime();
                 session.setPlaybackState(new PlaybackStateCompat.Builder()
-                        .setState(
-                                mediaIsPlaying()?PlaybackStateCompat.STATE_PLAYING:PlaybackStateCompat.STATE_PAUSED,
-                                m_manager.getCurrentPosition(),
-                                1.0F)
+                        .setState(state, position, 1.0f, updateTime)
                         .setActions(PlaybackStateCompat.ACTION_PLAY |
                                 PlaybackStateCompat.ACTION_PAUSE |
                                 PlaybackStateCompat.ACTION_SEEK_TO |

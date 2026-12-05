@@ -101,12 +101,13 @@ public class AudioQueue {
         }
 
         //Log.info("duration: " + obj.optLong("length", 0));
+        // Track number is 1-based for display (e.g. Android Auto shows "10/100" for the 10th track)
         return new MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, obj.optString("artist", "Unknown Artist"))
                 .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, obj.optString("album", "Unknown Album"))
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, obj.optString("title", "Unknown Title"))
                 .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, obj.optLong("length", 0) * 1000)
-                .putLong(MediaMetadataCompat.METADATA_KEY_TRACK_NUMBER, index)
+                .putLong(MediaMetadataCompat.METADATA_KEY_TRACK_NUMBER, index + 1)
                 .putLong(MediaMetadataCompat.METADATA_KEY_NUM_TRACKS,  m_queue.length())
                 .build();
 

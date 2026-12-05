@@ -2,6 +2,8 @@ package com.github.nicksetzer.daedalus.audio;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.support.v4.media.RatingCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.view.KeyEvent;
@@ -10,7 +12,9 @@ import com.github.nicksetzer.daedalus.Log;
 
 public class BTCallback extends MediaSessionCompat.Callback {
 
-    AudioManager m_manager;
+    private final AudioManager m_manager;
+    private final Handler m_mainHandler = new Handler(Looper.getMainLooper());
+
     public BTCallback(AudioManager manager) {
         m_manager = manager;
     }
@@ -33,23 +37,25 @@ public class BTCallback extends MediaSessionCompat.Callback {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 switch (event.getKeyCode()) {
                     case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-                        m_manager.skipToPrev();
+                        m_mainHandler.post(m_manager::skipToPrev);
                         return true;
                     case KeyEvent.KEYCODE_MEDIA_NEXT:
-                        m_manager.skipToNext();
+                        m_mainHandler.post(m_manager::skipToNext);
                         return true;
                     case KeyEvent.KEYCODE_MEDIA_PLAY:
-                        onPlay();
+                        m_mainHandler.post(this::onPlay);
                         return true;
                     case KeyEvent.KEYCODE_MEDIA_PAUSE:
-                        m_manager.pause();
+                        m_mainHandler.post(m_manager::pause);
                         return true;
                     case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                        if (m_manager.isPlaying()) {
-                            m_manager.pause();
-                        } else {
-                            m_manager.play();
-                        }
+                        m_mainHandler.post(() -> {
+                            if (m_manager.isPlaying()) {
+                                m_manager.pause();
+                            } else {
+                                m_manager.play();
+                            }
+                        });
                         return true;
 
                     default:
@@ -108,51 +114,72 @@ public class BTCallback extends MediaSessionCompat.Callback {
 
     @Override
     public void onPlay() {
-
-
         // some bluetooth devices only send play events
         Log.info( "onplay isplaying=", m_manager.isPlaying(), m_manager.isPlaying()?"-->pause":"-->play");
+        if (Looper.myLooper() == m_mainHandler.getLooper()) {
+            doPlayOrPause();
+        } else {
+            m_mainHandler.post(this::doPlayOrPause);
+        }
+    }
+
+    private void doPlayOrPause() {
         if (m_manager.isPlaying()) {
             m_manager.pause();
         } else {
             m_manager.play();
         }
-
     }
 
     @Override
     public void onPause() {
-
         Log.info("onpause");
-        m_manager.pause();
+        if (Looper.myLooper() == m_mainHandler.getLooper()) {
+            m_manager.pause();
+        } else {
+            m_mainHandler.post(m_manager::pause);
+        }
     }
 
     @Override
     public void onStop() {
-
         Log.info("onstop");
-        m_manager.stop();
+        if (Looper.myLooper() == m_mainHandler.getLooper()) {
+            m_manager.stop();
+        } else {
+            m_mainHandler.post(m_manager::stop);
+        }
     }
 
     @Override
     public void onSkipToNext() {
-
         Log.info("onskiptonext");
-        m_manager.skipToNext();
+        if (Looper.myLooper() == m_mainHandler.getLooper()) {
+            m_manager.skipToNext();
+        } else {
+            m_mainHandler.post(m_manager::skipToNext);
+        }
     }
 
     @Override
     public void onSkipToPrevious() {
-
         Log.info("onskiptoprev");
-        m_manager.skipToPrev();
+        if (Looper.myLooper() == m_mainHandler.getLooper()) {
+            m_manager.skipToPrev();
+        } else {
+            m_mainHandler.post(m_manager::skipToPrev);
+        }
     }
 
     @Override
     public void onSeekTo(long pos) {
-
         Log.info("onseek", pos);
-        m_manager.seek(pos);
+        final long position = pos;
+        if (Looper.myLooper() == m_mainHandler.getLooper()) {
+            m_manager.seek(position);
+        } else {
+            m_mainHandler.post(() -> m_manager.seek(position));
+        }
     }
 
     @Override
